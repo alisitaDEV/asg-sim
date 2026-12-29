@@ -6,9 +6,9 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
-from PySide6.QtCore import Qt, QPoint, QRect
+from PySide6.QtCore import Qt, QPoint, QRect, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPainter, QPen, QPolygon
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton,
     QLineEdit, QMainWindow, QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
 G = 20
@@ -131,23 +131,26 @@ def buat_netlist(komp, kabel):
     return "\n".join(baris), probe
 
 
-def simulasi(komp, kabel, stop, f1, f2):
+def simulasi(komp, kabel, stop, f1, f2, pakai_ac=True, pakai_tran=True):
     isi, probe = buat_netlist(komp, kabel)
     exe = shutil.which("ngspice")
     if not exe:
         raise RuntimeError("ngspice belum terpasang: sudo apt install ngspice")
     vek = " ".join(f"v({node})" for _, node in probe)
-    t = angka(stop)
+    perintah = []
+    if pakai_ac:
+        perintah += [f"ac dec 50 {nilai(f1)} {nilai(f2)}", f"wrdata ac.txt {vek}"]
+    if pakai_tran:
+        t = angka(stop)
+        perintah += [f"tran {t/1000} {t} 0 {t/1000}", f"wrdata tran.txt {vek}"]
+    perintah = "\n".join(perintah)
     teks = f"""asg-sim
 {isi}
 {MODEL}
 .options rshunt=1e12
 .control
 set wr_singlescale
-ac dec 50 {nilai(f1)} {nilai(f2)}
-wrdata ac.txt {vek}
-tran {t/1000} {t} 0 {t/1000}
-wrdata tran.txt {vek}
+{perintah}
 .endc
 .end
 """
@@ -156,8 +159,8 @@ wrdata tran.txt {vek}
         h = subprocess.run([exe, "-b", "s.cir"], cwd=d, capture_output=True,
                            text=True, timeout=60)
         try:
-            ac = np.loadtxt(Path(d, "ac.txt"), ndmin=2)
-            tr = np.loadtxt(Path(d, "tran.txt"), ndmin=2)
+            ac = np.loadtxt(Path(d, "ac.txt"), ndmin=2) if pakai_ac else None
+            tr = np.loadtxt(Path(d, "tran.txt"), ndmin=2) if pakai_tran else None
         except OSError:
             raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
     return [p[0] for p in probe], ac, tr
@@ -177,31 +180,38 @@ class Grafik(QDialog):
         self.setWindowTitle("Grafik")
         self.resize(950, 750)
         self.nama = nama
-        self.f, self.t = ac[:, 0], tr[:, 0]
-        h = [ac[:, 1+2*i] + 1j*ac[:, 2+2*i] for i in range(len(nama))]
-        self.db = [20*np.log10(np.abs(v) + 1e-12) for v in h]
-        self.fasa = [np.degrees(np.unwrap(np.angle(v))) for v in h]
-        self.volt = [tr[:, 1+i] for i in range(len(nama))]
+        self.ac_ada, self.tr_ada = ac is not None, tr is not None
+        self.jenis = (["db", "fasa"] if self.ac_ada else []) + (["volt"] if self.tr_ada else [])
+        data = {}
+        if self.ac_ada:
+            self.f = ac[:, 0]
+            h = [ac[:, 1+2*i] + 1j*ac[:, 2+2*i] for i in range(len(nama))]
+            self.db = data["db"] = [20*np.log10(np.abs(v) + 1e-12) for v in h]
+            self.fasa = data["fasa"] = [np.degrees(np.unwrap(np.angle(v))) for v in h]
+        if self.tr_ada:
+            self.t = tr[:, 0]
+            self.volt = data["volt"] = [tr[:, 1+i] for i in range(len(nama))]
         fig = Figure(figsize=(9, 7), layout="constrained")
-        self.sumbu = fig.subplots(3, 1)
-        a1, a2, a3 = self.sumbu
-        for i, n in enumerate(nama):
-            a1.semilogx(self.f, self.db[i], label=n)
-            a2.semilogx(self.f, self.fasa[i], label=n)
-            a3.plot(self.t, self.volt[i], label=n)
-        a1.set(title="AC analysis", ylabel="Gain (dB)")
-        a2.set(ylabel="Fasa (°)", xlabel="Frekuensi (Hz)")
-        a3.set(title="Transient", ylabel="Volt", xlabel="Waktu")
-        for a in (a1, a2):
-            a.xaxis.set_major_locator(LogLocator(numticks=20))
-            a.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.12g}"))
-            a.xaxis.set_minor_formatter(NullFormatter())
-        a3.xaxis.set_major_formatter(FuncFormatter(lambda x, _: rapi(x, "s")))
+        self.sumbu = fig.subplots(len(self.jenis), 1, squeeze=False)[:, 0]
         self.garis, self.kotak = [], []
-        for a in self.sumbu:
+        for a, jenis in zip(self.sumbu, self.jenis):
+            x = self.t if jenis == "volt" else self.f
+            gambar = a.plot if jenis == "volt" else a.semilogx
+            for n, y in zip(nama, data[jenis]):
+                gambar(x, y, label=n)
+            if jenis == "volt":
+                a.set(title="Transient", ylabel="Volt", xlabel="Waktu")
+                a.xaxis.set_major_formatter(FuncFormatter(lambda x, _: rapi(x, "s")))
+            else:
+                a.set(ylabel="Gain (dB)" if jenis == "db" else "Fasa (°)", xlabel="Frekuensi (Hz)")
+                if jenis == "db":
+                    a.set_title("AC analysis")
+                a.xaxis.set_major_locator(LogLocator(numticks=20))
+                a.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.12g}"))
+                a.xaxis.set_minor_formatter(NullFormatter())
             a.grid(True, which="both", alpha=0.3)
             a.legend(loc="upper right")
-            self.garis.append(a.axvline(a.lines[0].get_xdata()[0], color="red", lw=1, visible=False, animated=True))
+            self.garis.append(a.axvline(x[0], color="red", lw=1, visible=False, animated=True))
             self.kotak.append(a.text(0.01, 0.05, "", transform=a.transAxes, fontsize=9,
                               visible=False, animated=True, bbox=dict(fc="white", ec="red", alpha=0.85)))
         self.c = FigureCanvasQTAgg(fig)
@@ -223,8 +233,9 @@ class Grafik(QDialog):
         self.c.mpl_connect("key_press_event", self.panah)
         self.c.setFocusPolicy(Qt.StrongFocus)
         self.c.setFocus()
-        tombol.insertWidget(0, QLabel("←/→ geser kursor (Shift = cepat), ↑/↓ pindah grafik AC/transient"))
-        self.latar, self.posisi_x, self.aktif = None, [None, None], 0  # 0 = AC, 1 = transient
+        tombol.insertWidget(0, QLabel("←/→ geser kursor (Shift = cepat), ↑/↓ pindah AC/transient"))
+        self.latar, self.posisi_x = None, [None, None]
+        self.aktif = 0 if self.ac_ada else 1  # 0 = AC, 1 = transient
 
     def simpan_latar(self, _):
         if not self.c.is_saving():
@@ -239,13 +250,14 @@ class Grafik(QDialog):
     def panah(self, e):
         tombol = (e.key or "").split("+")[-1]
         if tombol in ("up", "down"):
-            self.aktif = int(tombol == "down")
+            if self.ac_ada and self.tr_ada:
+                self.aktif = int(tombol == "down")
             arah = 0
         elif tombol in ("left", "right"):
             arah = -1 if tombol == "left" else 1
         else:
             return
-        a = self.sumbu[2 if self.aktif else 0]
+        a = self.sumbu[-1 if self.aktif else 0]
         kiri, kanan = a.get_xlim()
         if not self.aktif:
             kiri, kanan = np.log10(kiri), np.log10(kanan)
@@ -261,18 +273,19 @@ class Grafik(QDialog):
         # tidak aktif saat mode zoom/geser toolbar dipakai
         if e.button != 1 or e.inaxes is None or self.alat.mode:
             return
-        frek = e.inaxes is not self.sumbu[2]
+        frek = self.jenis[list(self.sumbu).index(e.inaxes)] != "volt"
         self.aktif = int(not frek)
         self.pindah(e.xdata, frek)
 
     def pindah(self, x, frek):
         for i, a in enumerate(self.sumbu):
-            if (i < 2) != frek:
+            jenis = self.jenis[i]
+            if (jenis != "volt") != frek:
                 continue
             if frek:
                 x = min(max(x, self.f[0]), self.f[-1])
                 baris = [f"f = {rapi(x, 'Hz')}"]
-                data, unit = (self.db, "dB") if i == 0 else (self.fasa, "°")
+                data, unit = (self.db, "dB") if jenis == "db" else (self.fasa, "°")
                 sb, u = np.log10(self.f), np.log10(x)
             else:
                 x = min(max(x, self.t[0]), self.t[-1])
@@ -304,13 +317,15 @@ class Grafik(QDialog):
         folder = QFileDialog.getExistingDirectory(self, "Pilih folder untuk CSV")
         if not folder:
             return
-        ac = [self.f] + [v for p in zip(self.db, self.fasa) for v in p]
-        kepala = ["frekuensi_Hz"] + [f"{n}_{s}" for n in self.nama for s in ("dB", "fasa")]
         try:
-            for file, data, judul in (("ac.csv", ac, kepala),
-                    ("transient.csv", [self.t] + self.volt, ["waktu_s"] + self.nama)):
-                np.savetxt(Path(folder, file), np.column_stack(data), delimiter=",",
-                           header=",".join(judul), comments="")
+            if self.ac_ada:
+                kolom = [self.f] + [v for p in zip(self.db, self.fasa) for v in p]
+                kepala = ["frekuensi_Hz"] + [f"{n}_{s}" for n in self.nama for s in ("dB", "fasa")]
+                np.savetxt(Path(folder, "ac.csv"), np.column_stack(kolom), delimiter=",",
+                           header=",".join(kepala), comments="")
+            if self.tr_ada:
+                np.savetxt(Path(folder, "transient.csv"), np.column_stack([self.t] + self.volt),
+                           delimiter=",", header=",".join(["waktu_s"] + self.nama), comments="")
         except OSError as err:
             QMessageBox.warning(self, "Gagal menyimpan", str(err))
 
@@ -699,10 +714,43 @@ class Jendela(QMainWindow):
         self.berkas, self.tersimpan = f, self.kanvas.keadaan()
         self.setWindowTitle(f"ASG-Sim - {Path(f).name}")
 
+    def pilih_analisis(self):
+        """Pop-up setiap simulasi; pilihan terakhir diingat."""
+        simpanan = QSettings("ASG", "ASG-Sim")
+        d = QDialog(self)
+        d.setWindowTitle("Pilih analisis")
+        d.setMinimumWidth(260)
+        tata = QVBoxLayout(d)
+        cek = {}
+        for kunci, label in (("transient", "Transient"), ("ac", "AC Analisis (magnitudo dan phase)")):
+            cek[kunci] = QCheckBox(label)
+            cek[kunci].setChecked(simpanan.value(f"analisis/{kunci}", True, type=bool))
+            tata.addWidget(cek[kunci])
+        tombol = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        tombol.accepted.connect(d.accept)
+        tombol.rejected.connect(d.reject)
+        tata.addWidget(tombol)
+        ok = tombol.button(QDialogButtonBox.Ok)
+        ok.setDefault(True)
+
+        def periksa():  # minimal satu harus dicentang
+            ok.setEnabled(any(c.isChecked() for c in cek.values()))
+        for c in cek.values():
+            c.toggled.connect(periksa)
+        periksa()
+        if d.exec() != QDialog.Accepted:
+            return None
+        for kunci, c in cek.items():
+            simpanan.setValue(f"analisis/{kunci}", c.isChecked())
+        return cek["ac"].isChecked(), cek["transient"].isChecked()
+
     def jalankan(self):
+        pilihan = self.pilih_analisis()
+        if pilihan is None:
+            return
         try:
             nama, ac, tr = simulasi(self.kanvas.komp, self.kanvas.kabel,
-                                    *[e.text() for e in self.isian])
+                                    *[e.text() for e in self.isian], *pilihan)
         except Exception as err:
             QMessageBox.warning(self, "Simulasi", str(err))
             return
