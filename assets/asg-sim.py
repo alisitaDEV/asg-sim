@@ -128,16 +128,21 @@ def buat_netlist(komp, kabel):
             baris.append(f"X{n} {s[0]} {s[1]} {s[2]} OPAMP vs={v}")
     if not probe:
         raise ValueError("Pasang minimal satu Probe di titik yang ingin dilihat.")
+    if any(node == "0" for _, node in probe):  # ngspice tidak mengenal v(0)
+        baris.append("Vgnd0 gnd0 0 0")
+        probe = [(n, "gnd0" if node == "0" else node) for n, node in probe]
     return "\n".join(baris), probe
 
 
-def simulasi(komp, kabel, stop, f1, f2, pakai_ac=True, pakai_tran=True):
+def simulasi(komp, kabel, stop, f1, f2, pakai_ac=True, pakai_tran=True, pakai_dc=False):
     isi, probe = buat_netlist(komp, kabel)
     exe = shutil.which("ngspice")
     if not exe:
         raise RuntimeError("ngspice belum terpasang: sudo apt install ngspice")
     vek = " ".join(f"v({node})" for _, node in probe)
     perintah = []
+    if pakai_dc:  # titik kerja DC untuk volt meter
+        perintah += ["op"] + [f"print v({node})" for _, node in probe]
     if pakai_ac:
         perintah += [f"ac dec 50 {nilai(f1)} {nilai(f2)}", f"wrdata ac.txt {vek}"]
     if pakai_tran:
@@ -163,7 +168,14 @@ set wr_singlescale
             tr = np.loadtxt(Path(d, "tran.txt"), ndmin=2) if pakai_tran else None
         except OSError:
             raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
-    return [p[0] for p in probe], ac, tr
+        ukur = {}
+        if pakai_dc:
+            hasil = dict(re.findall(r"^v\((\w+)\) = (\S+)", h.stdout, re.M))
+            try:
+                ukur = {n: float(hasil[node]) for n, node in probe}
+            except (KeyError, ValueError):
+                raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
+    return [p[0] for p in probe], ac, tr, ukur
 
 
 def rapi(x, satuan):
@@ -339,6 +351,7 @@ class Kanvas(QWidget):
         self.tetikus = (0, 0)
         self.undo_, self.redo_, self.papan = [], [], None
         self.geser = False
+        self.ukur = {}  # hasil volt meter: nama probe -> volt
         self.setMinimumSize(1600, 1000)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -351,12 +364,14 @@ class Kanvas(QWidget):
         self.komp = d["komp"]
         self.kabel = [[tuple(a), tuple(b)] for a, b in d["kabel"]]
         self.pilih, self.awal = [], None
+        self.ukur = {}
         self.update()
 
     def rekam(self):
         """Panggil SEBELUM mengubah rangkaian."""
         self.undo_.append(self.keadaan())
         self.redo_.clear()
+        self.ukur = {}
 
     def undo(self):
         if self.undo_:
@@ -593,6 +608,19 @@ class Kanvas(QWidget):
         for x, y in JENIS[j][3]:
             q.drawEllipse(QPoint(x, y), 2, 2)
         q.restore()
+        if j == "PROBE" and k["nama"] in self.ukur:
+            x, y = 16, -21  # pusat lingkaran probe
+            for _ in range(k["rot"]):
+                x, y = -y, x
+            teks = rapi(self.ukur[k["nama"]], "V")
+            kotak = QRect(k["x"] + x + 12, k["y"] + y - 10,
+                          q.fontMetrics().horizontalAdvance(teks) + 10, 20)
+            q.setPen(QPen(QColor("#b35c00"), 1))
+            q.setBrush(QColor("#fff3c4"))
+            q.drawRect(kotak)
+            q.setPen(QColor("black"))
+            q.drawText(kotak, Qt.AlignCenter, teks)
+            q.setBrush(Qt.NoBrush)
         if j != "GND":
             tegak = k["rot"] % 2 and j != "PROBE"
             kotak = QRect(k["x"] + 24, k["y"] - 18, 90, 36) if tegak else \
@@ -722,7 +750,7 @@ class Jendela(QMainWindow):
         d.setMinimumWidth(260)
         tata = QVBoxLayout(d)
         cek = {}
-        for kunci, label in (("transient", "Transient"), ("ac", "AC Analisis (magnitudo dan phase)")):
+        for kunci, label in (("volt", "Volt Meter (tegangan DC di probe)"), ("transient", "Transient"), ("ac", "AC Analisis (magnitudo dan phase)")):
             cek[kunci] = QCheckBox(label)
             cek[kunci].setChecked(simpanan.value(f"analisis/{kunci}", True, type=bool))
             tata.addWidget(cek[kunci])
@@ -742,19 +770,22 @@ class Jendela(QMainWindow):
             return None
         for kunci, c in cek.items():
             simpanan.setValue(f"analisis/{kunci}", c.isChecked())
-        return cek["ac"].isChecked(), cek["transient"].isChecked()
+        return cek["ac"].isChecked(), cek["transient"].isChecked(), cek["volt"].isChecked()
 
     def jalankan(self):
         pilihan = self.pilih_analisis()
         if pilihan is None:
             return
         try:
-            nama, ac, tr = simulasi(self.kanvas.komp, self.kanvas.kabel,
+            nama, ac, tr, ukur = simulasi(self.kanvas.komp, self.kanvas.kabel,
                                     *[e.text() for e in self.isian], *pilihan)
         except Exception as err:
             QMessageBox.warning(self, "Simulasi", str(err))
             return
-        Grafik(self, nama, ac, tr).show()
+        self.kanvas.ukur = ukur
+        self.kanvas.update()
+        if ac is not None or tr is not None:
+            Grafik(self, nama, ac, tr).show()
 
 
 if __name__ == "__main__":
