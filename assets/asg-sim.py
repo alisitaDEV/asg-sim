@@ -226,6 +226,7 @@ class Grafik(QDialog):
     """Grafik dengan kursor: klik atau geser pada kurva."""
     def __init__(self, induk, nama, ac, tr):
         super().__init__(induk)
+        self.induk = induk
         self.setWindowTitle("Grafik")
         self.resize(950, 750)
         self.nama = nama
@@ -274,6 +275,20 @@ class Grafik(QDialog):
             tombol.addWidget(b)
         tata = QVBoxLayout(self)
         tata.addWidget(self.alat)
+        baris = QHBoxLayout()
+        baris.addWidget(QLabel("Tampilkan:"))
+        self.cek = []
+        for i, n in enumerate(nama):
+            c = QCheckBox(n)
+            c.setChecked(induk.kanvas.di_grafik(n))
+            c.setFocusPolicy(Qt.NoFocus)
+            warna = self.sumbu[0].lines[i].get_color()
+            c.setStyleSheet(f"color: {warna}; font-weight: bold")
+            c.toggled.connect(lambda aktif, n=n: self.ubah_tampil(n, aktif))
+            self.cek.append(c)
+            baris.addWidget(c)
+        baris.addStretch()
+        tata.addLayout(baris)
         tata.addWidget(self.c)
         tata.addLayout(tombol)
         self.c.mpl_connect("button_press_event", self.kursor)
@@ -285,6 +300,29 @@ class Grafik(QDialog):
         tombol.insertWidget(0, QLabel("←/→ geser kursor (Shift = cepat), ↑/↓ pindah AC/transient"))
         self.latar, self.posisi_x = None, [None, None]
         self.aktif = 0 if self.ac_ada else 1  # 0 = AC, 1 = transient
+        self.segarkan()
+
+    def ubah_tampil(self, nama, aktif):
+        self.induk.kanvas.atur_grafik(nama, aktif)
+        self.segarkan()
+
+    def segarkan(self):
+        """Sembunyikan kurva yang tidak dicentang, lalu atur ulang skala."""
+        for a in self.sumbu:
+            garis = a.lines[:len(self.nama)]
+            for g, c in zip(garis, self.cek):
+                g.set_visible(c.isChecked())
+            tampak = [g for g in garis if g.get_visible()]
+            if a.get_legend():
+                a.get_legend().remove()
+            if tampak:
+                a.legend(handles=tampak, loc="upper right")
+                a.relim(visible_only=True)
+                a.autoscale(axis="y")
+        for i, x in enumerate(self.posisi_x):
+            if x is not None:
+                self.pindah(x, i == 0)
+        self.c.draw()
 
     def simpan_latar(self, _):
         if not self.c.is_saving():
@@ -340,7 +378,7 @@ class Grafik(QDialog):
                 x = min(max(x, self.t[0]), self.t[-1])
                 baris = [f"t = {rapi(x, 's')}"]
                 data, unit, sb, u = self.volt, "V", self.t, x
-            baris += [f"{n}: {np.interp(u, sb, y):.3f} {unit}" for n, y in zip(self.nama, data)]
+            baris += [f"{n}: {np.interp(u, sb, y):.3f} {unit}" for n, y, c in zip(self.nama, data, self.cek) if c.isChecked()]
             self.garis[i].set_xdata([x, x])
             self.garis[i].set_visible(True)
             self.kotak[i].set_text("\n".join(baris))
@@ -420,6 +458,15 @@ class Kanvas(QWidget):
             self.undo_.append(self.keadaan())
             self.muat(self.redo_.pop())
 
+    def di_grafik(self, nama):
+        return next((k.get("grafik", True) for k in self.komp if k["nama"] == nama), True)
+
+    def atur_grafik(self, nama, aktif):
+        for k in self.komp:
+            if k["nama"] == nama:
+                k["grafik"] = aktif
+        self.update()
+
     def dipilih(self, o):
         return any(o is x for x in self.pilih)
 
@@ -465,6 +512,8 @@ class Kanvas(QWidget):
             baru = [(x + dx, y + dy) for x, y in self.titik(o)]
             if isinstance(o, dict):
                 self.tambah(o["jenis"], *baru[0], o["rot"], o["nilai"])
+                if "grafik" in o:
+                    self.komp[-1]["grafik"] = o["grafik"]
                 if "data" in o:
                     self.komp[-1]["data"] = dict(o["data"])
                 self.pilih.append(self.komp[-1])
@@ -568,7 +617,10 @@ class Kanvas(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         k = self.cari(self.posisi(e))
-        if self.alat != "PILIH" or not isinstance(k, dict) or k["jenis"] in ("GND", "PROBE"):
+        if self.alat != "PILIH" or not isinstance(k, dict) or k["jenis"] == "GND":
+            return
+        if k["jenis"] == "PROBE":  # klik 2x: grafik aktif / volt meter saja
+            self.atur_grafik(k["nama"], not k.get("grafik", True))
             return
         if k["jenis"] in PRESET:
             self.ubah_transistor(k)
@@ -720,7 +772,8 @@ class Kanvas(QWidget):
                     QRect(k["x"] - 45, k["y"] - 56, 90, 30)
             q.setPen(warna)
             q.drawText(kotak, Qt.AlignLeft if tegak else Qt.AlignCenter,
-                       f"{k['nama']}\n{k['nilai']}".strip())
+                       f"{k['nama']}\n{k['nilai']}".strip()
+                       + ("" if k.get("grafik", True) else " (V saja)"))
 
 
 class Jendela(QMainWindow):
@@ -891,7 +944,9 @@ class Jendela(QMainWindow):
             return
         self.kanvas.ukur = ukur
         self.kanvas.update()
-        if ac is not None or tr is not None:
+        if (ac is not None or tr is not None) and not any(map(self.kanvas.di_grafik, nama)):
+            self.statusBar().showMessage("Semua probe diset (V saja). Klik 2x probe untuk menampilkan grafik.", 8000)
+        elif ac is not None or tr is not None:
             Grafik(self, nama, ac, tr).show()
 
 
