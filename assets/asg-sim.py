@@ -914,7 +914,7 @@ class Jendela(QMainWindow):
             self.aksi[kode] = a
         alat.addAction(self.aksi["PILIH"])
         alat.addAction(self.aksi["KABEL"])
-        alat.addAction(self.aksi["TITIK"])
+        # alat.addAction(self.aksi["TITIK"])
         daftar_menu = QMenu(self)
         for i, kelompok in enumerate((("R", "POT", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
                                       ("VDC", "VAC", "GND", "PROBE"))):
@@ -927,15 +927,6 @@ class Jendela(QMainWindow):
         tombol_komponen.setMenu(daftar_menu)
         tombol_komponen.setPopupMode(QToolButton.InstantPopup)
         alat.addWidget(tombol_komponen)
-        self.addToolBarBreak()
-        bar = self.addToolBar("Simulasi")
-        self.isian = []
-        for label, v in (("Lama transient (s)", "5m"), ("AC dari (Hz)", "10"), ("sampai", "1meg")):
-            bar.addWidget(QLabel(f" {label}: "))
-            e = QLineEdit(v)
-            e.setMaximumWidth(70)
-            bar.addWidget(e)
-            self.isian.append(e)
         k = self.kanvas
         menu = {
             "&File": [("Baru / Kosongkan", "Ctrl+N", self.kosongkan), ("Buka…", "Ctrl+O", self.buka),
@@ -947,6 +938,7 @@ class Jendela(QMainWindow):
                       ("Hapus", "Del", k.hapus), ("Pilih semua", "Ctrl+A", k.semua)],
             "&Simulasi": [("▶ Simulasi", "F5", self.jalankan)],
         }
+        aksi_menu = {}
         for judul, isi in menu.items():
             m = self.menuBar().addMenu(judul)
             for label, tombol, fungsi in isi:
@@ -954,8 +946,22 @@ class Jendela(QMainWindow):
                 a.setShortcut(QKeySequence(tombol))
                 a.triggered.connect(lambda _, f=fungsi: f())
                 m.addAction(a)
-                if label in ("▶ Simulasi", "Simpan", "Buka…", "Undo", "Redo"):
-                    bar.addAction(a)
+                aksi_menu[label] = a
+        self.menuBar().addAction("&Tentang", self.tentang)
+        # lanjutan toolbar (satu baris): Undo, Redo, pengaturan, Simulasi
+        alat.addSeparator()
+        alat.addAction(aksi_menu["Undo"])
+        alat.addAction(aksi_menu["Redo"])
+        alat.addSeparator()
+        self.isian = []
+        for label, v in (("Lama transient (s)", "5m"), ("Awal AC (Hz)", "10"), ("Akhir AC (Hz)", "1meg")):
+            alat.addWidget(QLabel(f" {label}: "))
+            e = QLineEdit(v)
+            e.setMaximumWidth(70)
+            alat.addWidget(e)
+            self.isian.append(e)
+        alat.addSeparator()
+        alat.addAction(aksi_menu["▶ Simulasi"])
         self.statusBar().showMessage(
             "Shift+klik / tarik kotak: pilih banyak | Spasi: putar | Del: hapus | 2x klik: ubah nilai | Esc: kembali ke Pilih | F5: simulasi")
         self.tersimpan = k.keadaan()
@@ -963,6 +969,18 @@ class Jendela(QMainWindow):
         esc.setShortcut(QKeySequence("Esc"))
         esc.triggered.connect(lambda: self.aksi["PILIH"].trigger())
         self.addAction(esc)
+
+    def tentang(self):
+        QMessageBox.about(self, "Tentang ASG-Sim", """
+<h2>ASG-Sim</h2>
+<p>Aplikasi simulasi rangkaian elektronika, terutama untuk
+<b>filter</b> dan <b>penguat audio</b>.</p>
+<p>Rakit skematik sendiri, lalu lihat tegangan DC (volt meter),
+grafik transient, serta magnitudo dan phase (AC analisis).</p>
+<p>Dibuat oleh <b>M Ali Muhsinin</b><br>
+menggunakan bahasa pemrograman <b>Python</b>.</p>
+<p><small>Antarmuka: PySide6 &middot; Grafik: Matplotlib &middot; Mesin simulasi: ngspice</small></p>
+""")
 
     def boleh_buang(self):
         if self.kanvas.keadaan() == self.tersimpan:
