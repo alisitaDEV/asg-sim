@@ -32,7 +32,7 @@ JENIS = {
 BANTUAN = {"ZENER": "Tegangan zener (V) dan resistansi Zzt (ohm), mis: 5.1 10",
            "VDC": "Tegangan DC (volt)", "VAC": "Amplitudo(V) Frekuensi, mis: 1 1k",
            "D": "Tipe: 1N4148 atau 1N4007", "OP": "Batas tegangan output ± (volt)"}
-TOMBOL = dict(PILIH="S", KABEL="W", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
+TOMBOL = dict(PILIH="S", KABEL="W", TITIK="J", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
               VDC="V", VAC="A", OP="O", GND="G", PROBE="P")
 # data datasheet: (kunci, keterangan)
 DATA_TR = (("hfe", "hFE (penguatan arus)"), ("ft", "fT (MHz)"), ("cob", "Cob (pF)"),
@@ -221,6 +221,20 @@ def rapi(x, satuan):
         if abs(x) >= skala:
             return f"{x/skala:.4g} {awalan}{satuan}"
     return f"0 {satuan}"
+
+
+def titik_sambung(komp, kabel):
+    """Titik bercabang tiga atau lebih: perlu ditandai bulatan."""
+    pins = [p for k in komp for p in pin(k)]
+    hasil = []
+    for p in set(pins) | {tuple(x) for w in kabel for x in w}:
+        cabang = pins.count(p)
+        for a, b in kabel:
+            if tuple(a) != tuple(b) and pada_kabel(p, a, b):
+                cabang += 1 if p in (tuple(a), tuple(b)) else 2
+        if cabang >= 3:
+            hasil.append(p)
+    return hasil
 
 
 class Grafik(QDialog):
@@ -546,7 +560,21 @@ class Kanvas(QWidget):
         if jenis in PRESET:
             self.komp[-1]["data"] = data_awal(jenis, v)
 
+    def titik_silang(self, p):
+        """Pasang / lepas titik pada kabel yang bersilangan (kabel sepanjang nol)."""
+        ada = [w for w in self.kabel if tuple(w[0]) == p == tuple(w[1])]
+        lewat = [w for w in self.kabel if w not in ada and pada_kabel(p, *w)]
+        if ada:
+            self.rekam()
+            self.kabel = [w for w in self.kabel if w not in ada]
+        elif len(lewat) >= 2:
+            self.rekam()
+            self.kabel.append([p, p])
+
     def cari(self, p):
+        for w in self.kabel:  # titik didahulukan dari kabel di bawahnya
+            if tuple(w[0]) == p == tuple(w[1]):
+                return w
         for k in reversed(self.komp):
             if abs(k["x"]-p[0]) <= 30 and abs(k["y"]-p[1]) <= 30:
                 return k
@@ -569,6 +597,8 @@ class Kanvas(QWidget):
                     self.rekam()
                     self.kabel += baru
                 self.awal = None
+        elif self.alat == "TITIK":
+            self.titik_silang(p)
         elif self.alat == "PILIH":
             o, shift = self.cari(p), bool(e.modifiers() & Qt.ShiftModifier)
             self.seret, self.geser = None, False
@@ -701,6 +731,11 @@ class Kanvas(QWidget):
             q.drawLine(*w[0], *w[1])
         for k in self.komp:
             self.gambar(q, k)
+        q.setPen(Qt.NoPen)
+        q.setBrush(QColor("#070"))
+        for x, y in titik_sambung(self.komp, self.kabel):
+            q.drawEllipse(QPoint(x, y), 5, 5)
+        q.setBrush(Qt.NoBrush)
         if self.blok:
             (ax, ay), (bx, by) = self.blok
             q.setPen(QPen(QColor("red"), 1, Qt.DashLine))
@@ -800,7 +835,7 @@ class Jendela(QMainWindow):
         alat = self.addToolBar("Komponen")
         grup = QActionGroup(self)
         self.aksi, self.berkas = {}, None
-        daftar = [("PILIH", "Pilih"), ("KABEL", "Kabel")] + [(k, v[0]) for k, v in JENIS.items()]
+        daftar = [("PILIH", "Pilih"), ("KABEL", "Kabel"), ("TITIK", "Titik")] + [(k, v[0]) for k, v in JENIS.items()]
         for kode, label in daftar:
             a = QAction(label, self, checkable=True, checked=kode == "PILIH")
             a.triggered.connect(lambda _, c=kode: self.ganti(c))
@@ -811,6 +846,7 @@ class Jendela(QMainWindow):
             self.aksi[kode] = a
         alat.addAction(self.aksi["PILIH"])
         alat.addAction(self.aksi["KABEL"])
+        alat.addAction(self.aksi["TITIK"])
         daftar_menu = QMenu(self)
         for i, kelompok in enumerate((("R", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
                                       ("VDC", "VAC", "GND", "PROBE"))):
