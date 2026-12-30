@@ -24,6 +24,11 @@ JENIS = {
     "ZENER": ("Dioda Zener", "DZ", "5.1 10", DUA, 0),
     "NPN": ("Transistor NPN", "Q", "BC547", [(-40, 0), (20, -40), (20, 40)], 0),  # B, C, E
     "PNP": ("Transistor PNP", "QP", "BC557", [(-40, 0), (20, 40), (20, -40)], 0),
+    "LED": ("LED", "DL", "Merah", DUA, 0),
+    "NJF": ("JFET N", "JN", "K30", [(-40, 0), (20, -40), (20, 40)], 0),  # G, D, S
+    "PJF": ("JFET P", "JP", "J103", [(-40, 0), (20, 40), (20, -40)], 0),
+    "NMOS": ("MOSFET N", "MN", "2N7000", [(-40, 0), (20, -40), (20, 40)], 0),
+    "PMOS": ("MOSFET P", "MP", "BS250", [(-40, 0), (20, 40), (20, -40)], 0),
     "VDC": ("V DC", "V", "12", DUA, 1),
     "VAC": ("V AC", "VS", "1 1k", DUA, 1),
     "OP": ("Op-Amp", "U", "12", [(-40, -20), (-40, 20), (40, 0)], 0),  # -, +, out
@@ -33,7 +38,7 @@ JENIS = {
 BANTUAN = {"ZENER": "Tegangan zener (V) dan resistansi Zzt (ohm), mis: 5.1 10",
            "VDC": "Tegangan DC (volt)", "VAC": "Amplitudo(V) Frekuensi, mis: 1 1k",
            "D": "Tipe: 1N4148 atau 1N4007", "OP": "Batas tegangan output ± (volt)"}
-TOMBOL = dict(PILIH="S", KABEL="W", POT="M", TITIK="J", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
+TOMBOL = dict(PILIH="S", KABEL="W", POT="M", TITIK="J", ZENER="Z", NPN="Q", PNP="T", LED="I", NJF="F", PJF="H", NMOS="N", PMOS="K", R="R", C="C", ELCO="E", L="L", D="D",
               VDC="V", VAC="A", OP="O", GND="G", PROBE="P")
 # data datasheet: (kunci, keterangan)
 DATA_TR = (("hfe", "hFE (penguatan arus)"), ("ft", "fT (MHz)"), ("cob", "Cob (pF)"),
@@ -51,8 +56,28 @@ PRESET = {  # hFE, fT, Cob, Cib, VAF, IS
 }
 
 
+DATA_JFET = (("idss", "IDSS (mA)"), ("vp", "|VGS(off)| (V)"), ("ciss", "Ciss (pF)"),
+             ("crss", "Crss (pF)"))
+DATA_MOS = (("vth", "|VGS(th)| (V)"), ("kp", "K transkonduktansi (A/V²)"), ("ciss", "Ciss (pF)"),
+            ("crss", "Crss (pF)"))
+FIELD = dict(NPN=DATA_TR, PNP=DATA_TR, NJF=DATA_JFET, PJF=DATA_JFET, NMOS=DATA_MOS, PMOS=DATA_MOS)
+PRESET.update({  # nilai pendekatan
+    "NJF": {"K30": ("4", "1.5", "8.2", "2.6"), "K170": ("8", "0.5", "30", "6"),
+            "J201": ("0.6", "0.8", "4", "1"), "2N5457": ("3", "1.5", "4.5", "1.5")},
+    "PJF": {"J103": ("5", "1.5", "18", "3.6"), "J74": ("8", "0.6", "105", "32"),
+            "2N5460": ("3", "2", "5", "1.2")},
+    "NMOS": {"2N7000": ("2.1", "0.1", "20", "4"), "IRF540N": ("4", "12", "1960", "40"),
+             "K1058": ("0.8", "0.3", "600", "10")},
+    "PMOS": {"BS250": ("2.5", "0.1", "60", "5"), "IRF9540N": ("3.5", "4", "1300", "240"),
+             "J162": ("0.8", "0.3", "900", "40")},
+})
+# warna LED: (tegangan maju pada 10 mA, warna nyala)
+LED = {"Merah": (1.9, "#ff2020"), "Kuning": (2.0, "#ffd000"), "Hijau": (2.1, "#10d030"),
+       "Biru": (3.0, "#2060ff"), "Putih": (3.1, "#fff8c0")}
+
+
 def data_awal(jenis, tipe):
-    return dict(zip([d[0] for d in DATA_TR], PRESET[jenis][tipe]))
+    return dict(zip([d[0] for d in FIELD[jenis]], PRESET[jenis][tipe]))
 
 
 MODEL = """.model 1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p TT=20n)
@@ -164,6 +189,25 @@ def buat_netlist(komp, kabel):
             baris.append(f"{n} {s[1]} {s[0]} {s[2]} M_{n}")
             baris.append(f".model M_{n} {j}(IS={d['is']} BF={d['hfe']} VAF={d['vaf']} "
                          f"CJC={d['cob']}p CJE={d['cib']}p TF={tf})")
+        elif j == "LED":  # sumber 0 V untuk mengukur arus
+            vf = LED[k["nilai"]][0]
+            baris.append(f"Vm{n} {s[0]} led_{n} 0")
+            baris.append(f"{n} led_{n} {s[1]} M_{n}")
+            baris.append(f".model M_{n} D(IS={0.01 * np.exp(-(vf - 0.05) / 0.0517)} N=2 RS=5)")
+        elif j in FIELD:  # JFET dan MOSFET
+            sumber = data_awal(j, k["nilai"]) if k["nilai"] in PRESET[j] else k["data"]
+            d = {kunci: angka(x) for kunci, x in sumber.items()}
+            g, dr, sc = s
+            if j in ("NJF", "PJF"):
+                baris.append(f"{n} {dr} {g} {sc} M_{n}")
+                baris.append(f".model M_{n} {j}(VTO={-d['vp']} BETA={d['idss'] * 1e-3 / d['vp']**2} "
+                             f"LAMBDA=0.01 CGS={max(d['ciss'] - d['crss'], 0)}p CGD={d['crss']}p)")
+            else:
+                vto = d["vth"] if j == "NMOS" else -d["vth"]
+                baris.append(f"{n} {dr} {g} {sc} {sc} M_{n}")
+                baris.append(f".model M_{n} {j}(LEVEL=1 VTO={vto} KP={d['kp']} LAMBDA=0.01)")
+                baris.append(f"Cgs{n} {g} {sc} {max(d['ciss'] - d['crss'], 0)}p")
+                baris.append(f"Cgd{n} {g} {dr} {d['crss']}p")
         elif j == "VDC":
             baris.append(f"{n} {s[0]} {s[1]} DC {v}")
         elif j == "VAC":
@@ -174,7 +218,7 @@ def buat_netlist(komp, kabel):
             baris.append(f"{n} {s[0]} {s[1]} DC 0 AC 1 SIN(0 {amp} {f})")
         elif j == "OP":
             baris.append(f"X{n} {s[0]} {s[1]} {s[2]} OPAMP vs={v}")
-    if not probe:
+    if not probe and not any(k["jenis"] == "LED" for k in komp):
         raise ValueError("Pasang minimal satu Probe di titik yang ingin dilihat.")
     if any(node == "0" for _, node in probe):  # ngspice tidak mengenal v(0)
         baris.append("Vgnd0 gnd0 0 0")
@@ -188,7 +232,11 @@ def simulasi(komp, kabel, stop, f1, f2, pakai_ac=True, pakai_tran=True, pakai_dc
     if not exe:
         raise RuntimeError("ngspice belum terpasang: sudo apt install ngspice")
     vek = " ".join(f"v({node})" for _, node in probe)
-    perintah = []
+    leds = [k["nama"] for k in komp if k["jenis"] == "LED"]
+    if not probe:
+        pakai_ac = pakai_tran = False
+    perintah = ["op"] if leds else []
+    perintah += [f"print i(vm{n})" for n in leds]
     if pakai_dc:  # titik kerja DC untuk volt meter
         perintah += ["op"] + [f"print v({node})" for _, node in probe]
     if pakai_ac:
@@ -217,10 +265,16 @@ set wr_singlescale
         except OSError:
             raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
         ukur = {}
+        if leds:
+            arus = dict(re.findall(r"^i\(vm(\w+)\) = (\S+)", h.stdout, re.M))
+            try:
+                ukur.update({n: float(arus[n.lower()]) for n in leds})
+            except (KeyError, ValueError):
+                raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
         if pakai_dc:
             hasil = dict(re.findall(r"^v\((\w+)\) = (\S+)", h.stdout, re.M))
             try:
-                ukur = {n: float(hasil[node]) for n, node in probe}
+                ukur.update({n: float(hasil[node]) for n, node in probe})
             except (KeyError, ValueError):
                 raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
     return [p[0] for p in probe], ac, tr, ukur
@@ -668,6 +722,14 @@ class Kanvas(QWidget):
         if k["jenis"] == "PROBE":  # klik 2x: grafik aktif / volt meter saja
             self.atur_grafik(k["nama"], not k.get("grafik", True))
             return
+        if k["jenis"] == "LED":
+            warna, ok = QInputDialog.getItem(self, k["nama"], "Warna LED", list(LED),
+                                             list(LED).index(k["nilai"]), False)
+            if ok:
+                self.rekam()
+                k["nilai"] = warna
+                self.update()
+            return
         if k["jenis"] == "POT":
             self.ubah_potensio(k)
             return
@@ -729,7 +791,7 @@ class Kanvas(QWidget):
         nama.setPlaceholderText("Other")
         tata.addRow("Nama (Other)", nama)
         isian = {}
-        for kunci, label in DATA_TR:
+        for kunci, label in FIELD[k["jenis"]]:
             isian[kunci] = QLineEdit(k["data"][kunci])
             tata.addRow(label, isian[kunci])
 
@@ -830,6 +892,36 @@ class Kanvas(QWidget):
             L(-40, 0, -10, 0); L(10, 0, 40, 0)
             q.drawPolygon(QPolygon([QPoint(-10, -10), QPoint(-10, 10), QPoint(10, 0)]))
             L(10, -10, 10, 10); L(10, -10, 15, -14); L(10, 10, 5, 14)
+        elif j == "LED":
+            warna_led, i = QColor(LED[k["nilai"]][1]), self.ukur.get(k["nama"], 0)
+            L(-40, 0, -10, 0); L(10, 0, 40, 0)
+            if i > 0.3e-3:  # menyala: makin besar arus, makin terang (penuh di 10 mA)
+                cahaya = QColor(warna_led)
+                cahaya.setAlpha(int(60 + 140 * min(i / 0.01, 1)))
+                q.save()
+                q.setPen(Qt.NoPen)
+                q.setBrush(cahaya)
+                q.drawEllipse(QPoint(0, 0), 26, 26)
+                q.restore()
+            q.setBrush(warna_led if i > 0.3e-3 else QColor("white"))
+            q.drawPolygon(QPolygon([QPoint(-10, -10), QPoint(-10, 10), QPoint(10, 0)]))
+            q.setBrush(Qt.NoBrush)
+            L(10, -10, 10, 10)
+            for x in (-4, 6):  # panah cahaya
+                L(x, -12, x + 8, -22); L(x + 8, -22, x + 3, -21); L(x + 8, -22, x + 7, -17)
+        elif j in ("NJF", "PJF", "NMOS", "PMOS"):
+            L(20, -40, 20, -14); L(20, -14, -4, -14); L(20, 40, 20, 14); L(20, 14, -4, 14)
+            n_kanal = j[0] == "N"
+            if j in ("NJF", "PJF"):
+                L(-4, -20, -4, 20); L(-40, 0, -4, 0)
+                ujung, pangkal = (-4, -13) if n_kanal else (-18, -9)
+            else:
+                L(-4, -20, -4, 20); L(-12, -16, -12, 16); L(-40, 0, -12, 0)
+                L(20, 0, 20, 14 if n_kanal else -14); L(-4, 0, 20, 0)
+                ujung, pangkal = (-3, 7) if n_kanal else (16, 6)
+            q.setBrush(warna)
+            q.drawPolygon(QPolygon([QPoint(ujung, 0), QPoint(pangkal, -5), QPoint(pangkal, 5)]))
+            q.setBrush(Qt.NoBrush)
         elif j in ("NPN", "PNP"):
             q.drawEllipse(-18, -24, 48, 48)
             L(-40, 0, -6, 0); L(-6, -14, -6, 14)
@@ -856,6 +948,11 @@ class Kanvas(QWidget):
         for x, y in JENIS[j][3]:
             q.drawEllipse(QPoint(x, y), 2, 2)
         q.restore()
+        if j == "LED" and k["nama"] in self.ukur:
+            i = self.ukur[k["nama"]]
+            q.setPen(QColor("red" if i > 0.03 else "black"))
+            q.drawText(QPoint(k["x"] - 30, k["y"] + 42),
+                       rapi(i, "A") + (" - arus berlebih!" if i > 0.03 else ""))
         if j == "PROBE" and k["nama"] in self.ukur:
             x, y = 16, -21  # pusat lingkaran probe
             for _ in range(k["rot"]):
@@ -916,7 +1013,7 @@ class Jendela(QMainWindow):
         alat.addAction(self.aksi["KABEL"])
         # alat.addAction(self.aksi["TITIK"])
         daftar_menu = QMenu(self)
-        for i, kelompok in enumerate((("R", "POT", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
+        for i, kelompok in enumerate((("R", "POT", "C", "ELCO", "L"), ("D", "ZENER", "LED", "OP"), ("NPN", "PNP", "NJF", "PJF", "NMOS", "PMOS"),
                                       ("VDC", "VAC", "GND", "PROBE"))):
             if i:
                 daftar_menu.addSeparator()
