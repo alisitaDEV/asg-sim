@@ -9,13 +9,14 @@ from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 from PySide6.QtCore import Qt, QPoint, QRect, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QMenu, QToolButton, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton,
-    QLineEdit, QMainWindow, QMessageBox, QScrollArea, QVBoxLayout, QWidget)
+    QLineEdit, QMainWindow, QSlider, QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
 G = 20
 DUA = [(-40, 0), (40, 0)]
 # jenis: (label tombol, awalan nama, nilai awal, pin, rotasi awal)
 JENIS = {
     "R": ("Resistor", "R", "1.6k", DUA, 0),
+    "POT": ("Potensio / VR", "VR", "10k", [(-40, 0), (40, 0), (0, -40)], 0),  # 1, 3, wiper
     "C": ("Kapasitor", "C", "100n", DUA, 0),
     "ELCO": ("Elko", "CE", "10u", DUA, 0),
     "L": ("Lilitan", "L", "10m", DUA, 0),
@@ -32,7 +33,7 @@ JENIS = {
 BANTUAN = {"ZENER": "Tegangan zener (V) dan resistansi Zzt (ohm), mis: 5.1 10",
            "VDC": "Tegangan DC (volt)", "VAC": "Amplitudo(V) Frekuensi, mis: 1 1k",
            "D": "Tipe: 1N4148 atau 1N4007", "OP": "Batas tegangan output ± (volt)"}
-TOMBOL = dict(PILIH="S", KABEL="W", TITIK="J", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
+TOMBOL = dict(PILIH="S", KABEL="W", POT="M", TITIK="J", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
               VDC="V", VAC="A", OP="O", GND="G", PROBE="P")
 # data datasheet: (kunci, keterangan)
 DATA_TR = (("hfe", "hFE (penguatan arus)"), ("ft", "fT (MHz)"), ("cob", "Cob (pF)"),
@@ -138,6 +139,15 @@ def buat_netlist(komp, kabel):
             probe.append((n, s[0]))
         elif j in ("R", "L"):
             baris.append(f"{n} {s[0]} {s[1]} {v}")
+        elif j == "POT":
+            x = k["posisi"] / 100
+            if k["kurva"] == "A":  # logaritmik: 10% pada posisi tengah
+                x = (81 ** x - 1) / 80
+            elif k["kurva"] == "C":  # antilog: 90% pada posisi tengah
+                x = 1 - (81 ** (1 - x) - 1) / 80
+            total = angka(v)
+            baris.append(f"R{n}a {s[0]} {s[2]} {max(total * x, 0.1)}")
+            baris.append(f"R{n}b {s[2]} {s[1]} {max(total * (1 - x), 0.1)}")
         elif j in ("C", "ELCO"):
             baris.append(f"C{n} {s[0]} {s[1]} {v}")
         elif j == "D":
@@ -527,6 +537,9 @@ class Kanvas(QWidget):
             baru = [(x + dx, y + dy) for x, y in self.titik(o)]
             if isinstance(o, dict):
                 self.tambah(o["jenis"], *baru[0], o["rot"], o["nilai"])
+                for kunci in ("posisi", "kurva"):
+                    if kunci in o:
+                        self.komp[-1][kunci] = o[kunci]
                 if "grafik" in o:
                     self.komp[-1]["grafik"] = o["grafik"]
                 if "data" in o:
@@ -557,6 +570,8 @@ class Kanvas(QWidget):
             i += 1
         self.komp.append(dict(jenis=jenis, nama=f"{awalan}{i}", x=x, y=y,
                               rot=r if rot is None else rot, nilai=v if val is None else val))
+        if jenis == "POT":
+            self.komp[-1].update(posisi=50, kurva="B")
         if jenis in PRESET:
             self.komp[-1]["data"] = data_awal(jenis, v)
 
@@ -653,6 +668,9 @@ class Kanvas(QWidget):
         if k["jenis"] == "PROBE":  # klik 2x: grafik aktif / volt meter saja
             self.atur_grafik(k["nama"], not k.get("grafik", True))
             return
+        if k["jenis"] == "POT":
+            self.ubah_potensio(k)
+            return
         if k["jenis"] in PRESET:
             self.ubah_transistor(k)
             return
@@ -662,6 +680,41 @@ class Kanvas(QWidget):
             self.rekam()
             k["nilai"] = v.strip()
             self.update()
+
+    def ubah_potensio(self, k):
+        d = QDialog(self)
+        d.setWindowTitle(f"Potensio {k['nama']}")
+        d.setMinimumWidth(320)
+        tata = QFormLayout(d)
+        total = QLineEdit(k["nilai"])
+        kurva = QComboBox()
+        kurva.addItems(["B (linear)", "A (logaritmik)", "C (antilog)"])
+        kurva.setCurrentIndex("BAC".index(k["kurva"]))
+        putar = QSlider(Qt.Horizontal)
+        putar.setRange(0, 100)
+        putar.setValue(k["posisi"])
+        persen = QLabel(f"{k['posisi']}%")
+        putar.valueChanged.connect(lambda x: persen.setText(f"{x}%"))
+        tata.addRow("Nilai total", total)
+        tata.addRow("Kurva", kurva)
+        tata.addRow("Posisi (kaki 1 → 3)", putar)
+        tata.addRow("", persen)
+        tombol = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        tombol.accepted.connect(d.accept)
+        tombol.rejected.connect(d.reject)
+        tata.addRow(tombol)
+        while d.exec() == QDialog.Accepted:
+            try:
+                if angka(total.text()) <= 0:
+                    raise ValueError("Nilai harus lebih dari nol.")
+            except ValueError as err:
+                QMessageBox.warning(self, "Data tidak valid", str(err))
+                continue
+            self.rekam()
+            k.update(nilai=total.text().strip(), posisi=putar.value(),
+                     kurva="BAC"[kurva.currentIndex()])
+            self.update()
+            break
 
     def ubah_transistor(self, k):
         d = QDialog(self)
@@ -758,7 +811,10 @@ class Kanvas(QWidget):
         if j in ("R", "L", "C", "ELCO", "D", "VDC", "VAC"):
             d = {"C": 5, "ELCO": 5, "D": 10}.get(j, 20)
             L(-40, 0, -d, 0); L(d, 0, 40, 0)
-        if j == "R":
+        if j == "POT":
+            L(-40, 0, -20, 0); L(20, 0, 40, 0); q.drawRect(-20, -8, 40, 16)
+            L(0, -40, 0, -8); L(0, -8, -5, -16); L(0, -8, 5, -16)
+        elif j == "R":
             q.drawRect(-20, -8, 40, 16)
         elif j == "L":
             for x in (-20, -10, 0, 10):
@@ -817,10 +873,22 @@ class Kanvas(QWidget):
             tegak = j in PRESET or (k["rot"] % 2 and j != "PROBE")
             kotak = QRect(k["x"] + (34 if j in PRESET else 24), k["y"] - 18, 90, 36) if tegak else \
                     QRect(k["x"] - 45, k["y"] - 56, 90, 30)
+            rata = Qt.AlignLeft if tegak else Qt.AlignCenter
+            teks = f"{k['nama']}\n{k['nilai']}".strip()
+            if j == "POT":  # teks di sisi berlawanan dari kaki geser
+                teks += f" {k['kurva']} {k['posisi']}%"
+                x, y = k["x"], k["y"]
+                kotak, rata = [(QRect(x - 55, y + 12, 110, 34), Qt.AlignCenter),
+                               (QRect(x - 114, y - 18, 100, 36), Qt.AlignRight),
+                               (QRect(x - 55, y - 46, 110, 34), Qt.AlignCenter),
+                               (QRect(x + 14, y - 18, 100, 36), Qt.AlignLeft)][k["rot"]]
+                # nomor kaki 1 dan 3
+                for nomor, (px, py) in zip("13", pin(k)):
+                    q.setPen(QColor("#777"))
+                    q.drawText(QPoint((3 * px + k["x"]) // 4 - 3, (3 * py + k["y"]) // 4 - 4), nomor)
             q.setPen(warna)
-            q.drawText(kotak, Qt.AlignLeft if tegak else Qt.AlignCenter,
-                       f"{k['nama']}\n{k['nilai']}".strip()
-                       + ("" if k.get("grafik", True) else " (V saja)"))
+            q.drawText(kotak, rata,
+                       teks + ("" if k.get("grafik", True) else " (V saja)"))
 
 
 class Jendela(QMainWindow):
@@ -848,7 +916,7 @@ class Jendela(QMainWindow):
         alat.addAction(self.aksi["KABEL"])
         alat.addAction(self.aksi["TITIK"])
         daftar_menu = QMenu(self)
-        for i, kelompok in enumerate((("R", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
+        for i, kelompok in enumerate((("R", "POT", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
                                       ("VDC", "VAC", "GND", "PROBE"))):
             if i:
                 daftar_menu.addSeparator()
