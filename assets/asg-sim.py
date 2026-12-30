@@ -38,15 +38,15 @@ TOMBOL = dict(PILIH="S", KABEL="W", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", E
 DATA_TR = (("hfe", "hFE (penguatan arus)"), ("ft", "fT (MHz)"), ("cob", "Cob (pF)"),
            ("cib", "Cib (pF)"), ("vaf", "Tegangan Early VAF (V)"), ("is", "Arus saturasi IS (A)"))
 # nilai pendekatan; cocokkan dengan datasheet pabrikan yang dipakai
-PRESET = {
+PRESET = {  # hFE, fT, Cob, Cib, VAF, IS
     "NPN": {"BC547": ("200", "300", "3.5", "9", "100", "1e-14"),
-            "2N2222": ("150", "300", "8", "25", "74", "1.4e-14"),
-            "2N3904": ("150", "300", "4", "8", "74", "6.7e-15"),
-            "TIP31C": ("50", "3", "80", "300", "100", "1e-12")},
+            "BD139": ("100", "190", "20", "80", "100", "2e-13"),
+            "C4793": ("150", "100", "20", "200", "100", "1e-12"),
+            "C5200": ("100", "30", "200", "1500", "100", "2e-12")},
     "PNP": {"BC557": ("200", "150", "6", "10", "50", "1e-14"),
-            "2N2907": ("150", "200", "8", "30", "115", "1.4e-14"),
-            "2N3906": ("150", "250", "4.5", "10", "19", "1.4e-15"),
-            "TIP32C": ("50", "3", "120", "300", "80", "1e-12")},
+            "BD140": ("100", "160", "30", "100", "80", "2e-13"),
+            "A1837": ("150", "70", "30", "250", "80", "1e-12"),
+            "A1943": ("100", "30", "360", "2000", "80", "2e-12")},
 }
 
 
@@ -148,7 +148,8 @@ def buat_netlist(komp, kabel):
             baris.append(f"{n} {s[0]} {s[1]} M_{n}")
             baris.append(f".model M_{n} D(IS=1e-14 BV={vz} IBV=5m RS={rz} CJO=100p)")
         elif j in ("NPN", "PNP"):
-            d = {kunci: angka(x) for kunci, x in k["data"].items()}
+            sumber = data_awal(j, k["nilai"]) if k["nilai"] in PRESET[j] else k["data"]
+            d = {kunci: angka(x) for kunci, x in sumber.items()}
             tf = 1 / (2 * np.pi * d["ft"] * 1e6)
             baris.append(f"{n} {s[1]} {s[0]} {s[2]} M_{n}")
             baris.append(f".model M_{n} {j}(IS={d['is']} BF={d['hfe']} VAF={d['vaf']} "
@@ -636,20 +637,28 @@ class Kanvas(QWidget):
         d = QDialog(self)
         d.setWindowTitle(f"Data {k['nama']} ({k['jenis']})")
         tata = QFormLayout(d)
+        preset = PRESET[k["jenis"]]
         tipe = QComboBox()
-        tipe.setEditable(True)  # boleh mengetik tipe lain
-        tipe.addItems(PRESET[k["jenis"]])
-        tipe.setCurrentText(k["nilai"])
+        tipe.addItems([*preset, "Other"])
+        tipe.setCurrentText(k["nilai"] if k["nilai"] in preset else "Other")
         tata.addRow("Tipe", tipe)
+        nama = QLineEdit("" if k["nilai"] in preset else k["nilai"])
+        nama.setPlaceholderText("Other")
+        tata.addRow("Nama (Other)", nama)
         isian = {}
         for kunci, label in DATA_TR:
             isian[kunci] = QLineEdit(k["data"][kunci])
             tata.addRow(label, isian[kunci])
 
-        def pakai_preset(i):
-            for kunci, x in data_awal(k["jenis"], tipe.itemText(i)).items():
-                isian[kunci].setText(x)
-        tipe.activated.connect(lambda i: tipe.itemText(i) in PRESET[k["jenis"]] and pakai_preset(i))
+        def pilih_tipe(t):
+            lain = t not in preset
+            if not lain:
+                for kunci, x in data_awal(k["jenis"], t).items():
+                    isian[kunci].setText(x)
+            for e in [nama, *isian.values()]:  # hanya Other yang bisa diubah
+                e.setEnabled(lain)
+        tipe.currentTextChanged.connect(pilih_tipe)
+        pilih_tipe(tipe.currentText())
         tombol = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         tombol.accepted.connect(d.accept)
         tombol.rejected.connect(d.reject)
@@ -663,7 +672,10 @@ class Kanvas(QWidget):
                 QMessageBox.warning(self, "Data tidak valid", str(err))
                 continue
             self.rekam()
-            k["nilai"], k["data"] = tipe.currentText().strip(), data
+            pilihan = tipe.currentText()
+            if pilihan == "Other":
+                pilihan = nama.text().strip() or "Other"
+            k["nilai"], k["data"] = pilihan, data
             self.update()
             break
 
