@@ -2,7 +2,8 @@
 
 **ASG-Sim** adalah aplikasi desktop editor skematik dan simulator rangkaian elektronik ringan berbasis Python (`PySide6` & `Matplotlib`) yang terintegrasi dengan **ngspice** untuk melakukan analisis **AC** (Gain & Fasa / Bode Plot) serta **Transient** (domain waktu).
 
----
+<img width="1366" height="768" alt="Screenshot_20261230_185955" src="https://github.com/user-attachments/assets/e5c0df03-e23e-43a2-9b62-bca4c775b938" />
+
 
 ## Fitur Utama
 
