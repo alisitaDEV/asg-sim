@@ -8,7 +8,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 from PySide6.QtCore import Qt, QPoint, QRect, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPainter, QPen, QPolygon
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QMenu, QToolButton, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton,
     QLineEdit, QMainWindow, QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
 G = 20
@@ -20,16 +20,40 @@ JENIS = {
     "ELCO": ("Elko", "CE", "10u", DUA, 0),
     "L": ("Lilitan", "L", "10m", DUA, 0),
     "D": ("Dioda", "D", "1N4148", DUA, 0),
+    "ZENER": ("Dioda Zener", "DZ", "5.1 10", DUA, 0),
+    "NPN": ("Transistor NPN", "Q", "BC547", [(-40, 0), (20, -40), (20, 40)], 0),  # B, C, E
+    "PNP": ("Transistor PNP", "QP", "BC557", [(-40, 0), (20, 40), (20, -40)], 0),
     "VDC": ("V DC", "V", "12", DUA, 1),
     "VAC": ("V AC", "VS", "1 1k", DUA, 1),
     "OP": ("Op-Amp", "U", "12", [(-40, -20), (-40, 20), (40, 0)], 0),  # -, +, out
     "GND": ("Ground", "GND", "", [(0, 0)], 0),
     "PROBE": ("Probe", "P", "", [(0, 0)], 0),
 }
-BANTUAN = {"VDC": "Tegangan DC (volt)", "VAC": "Amplitudo(V) Frekuensi, mis: 1 1k",
+BANTUAN = {"ZENER": "Tegangan zener (V) dan resistansi Zzt (ohm), mis: 5.1 10",
+           "VDC": "Tegangan DC (volt)", "VAC": "Amplitudo(V) Frekuensi, mis: 1 1k",
            "D": "Tipe: 1N4148 atau 1N4007", "OP": "Batas tegangan output ± (volt)"}
-TOMBOL = dict(PILIH="S", KABEL="W", R="R", C="C", ELCO="E", L="L", D="D",
+TOMBOL = dict(PILIH="S", KABEL="W", ZENER="Z", NPN="Q", PNP="T", R="R", C="C", ELCO="E", L="L", D="D",
               VDC="V", VAC="A", OP="O", GND="G", PROBE="P")
+# data datasheet: (kunci, keterangan)
+DATA_TR = (("hfe", "hFE (penguatan arus)"), ("ft", "fT (MHz)"), ("cob", "Cob (pF)"),
+           ("cib", "Cib (pF)"), ("vaf", "Tegangan Early VAF (V)"), ("is", "Arus saturasi IS (A)"))
+# nilai pendekatan; cocokkan dengan datasheet pabrikan yang dipakai
+PRESET = {
+    "NPN": {"BC547": ("200", "300", "3.5", "9", "100", "1e-14"),
+            "2N2222": ("150", "300", "8", "25", "74", "1.4e-14"),
+            "2N3904": ("150", "300", "4", "8", "74", "6.7e-15"),
+            "TIP31C": ("50", "3", "80", "300", "100", "1e-12")},
+    "PNP": {"BC557": ("200", "150", "6", "10", "50", "1e-14"),
+            "2N2907": ("150", "200", "8", "30", "115", "1.4e-14"),
+            "2N3906": ("150", "250", "4.5", "10", "19", "1.4e-15"),
+            "TIP32C": ("50", "3", "120", "300", "80", "1e-12")},
+}
+
+
+def data_awal(jenis, tipe):
+    return dict(zip([d[0] for d in DATA_TR], PRESET[jenis][tipe]))
+
+
 MODEL = """.model 1N4148 D(IS=2.52n RS=0.568 N=1.752 CJO=4p TT=20n)
 .model 1N4007 D(IS=7n RS=0.04 N=1.8 CJO=10p BV=1000)
 .subckt OPAMP n p out params: vs=12
@@ -108,6 +132,8 @@ def buat_netlist(komp, kabel):
             continue
         s = [node(p) for p in pin(k)]
         v = nilai(k["nilai"])
+        if j == "ZENER":
+            v = k["nilai"].strip()
         if j == "PROBE":
             probe.append((n, s[0]))
         elif j in ("R", "L"):
@@ -116,6 +142,17 @@ def buat_netlist(komp, kabel):
             baris.append(f"C{n} {s[0]} {s[1]} {v}")
         elif j == "D":
             baris.append(f"{n} {s[0]} {s[1]} {v.upper()}")
+        elif j == "ZENER":
+            bagian = v.replace(",", ".").split() if " " in v else [v]
+            vz, rz = (bagian + ["10"])[:2]
+            baris.append(f"{n} {s[0]} {s[1]} M_{n}")
+            baris.append(f".model M_{n} D(IS=1e-14 BV={vz} IBV=5m RS={rz} CJO=100p)")
+        elif j in ("NPN", "PNP"):
+            d = {kunci: angka(x) for kunci, x in k["data"].items()}
+            tf = 1 / (2 * np.pi * d["ft"] * 1e6)
+            baris.append(f"{n} {s[1]} {s[0]} {s[2]} M_{n}")
+            baris.append(f".model M_{n} {j}(IS={d['is']} BF={d['hfe']} VAF={d['vaf']} "
+                         f"CJC={d['cob']}p CJE={d['cib']}p TF={tf})")
         elif j == "VDC":
             baris.append(f"{n} {s[0]} {s[1]} DC {v}")
         elif j == "VAC":
@@ -428,6 +465,8 @@ class Kanvas(QWidget):
             baru = [(x + dx, y + dy) for x, y in self.titik(o)]
             if isinstance(o, dict):
                 self.tambah(o["jenis"], *baru[0], o["rot"], o["nilai"])
+                if "data" in o:
+                    self.komp[-1]["data"] = dict(o["data"])
                 self.pilih.append(self.komp[-1])
             else:
                 self.kabel.append(baru)
@@ -454,6 +493,8 @@ class Kanvas(QWidget):
             i += 1
         self.komp.append(dict(jenis=jenis, nama=f"{awalan}{i}", x=x, y=y,
                               rot=r if rot is None else rot, nilai=v if val is None else val))
+        if jenis in PRESET:
+            self.komp[-1]["data"] = data_awal(jenis, v)
 
     def cari(self, p):
         for k in reversed(self.komp):
@@ -529,12 +570,50 @@ class Kanvas(QWidget):
         k = self.cari(self.posisi(e))
         if self.alat != "PILIH" or not isinstance(k, dict) or k["jenis"] in ("GND", "PROBE"):
             return
+        if k["jenis"] in PRESET:
+            self.ubah_transistor(k)
+            return
         v, ok = QInputDialog.getText(self, k["nama"], BANTUAN.get(k["jenis"], "Nilai"),
                                      QLineEdit.Normal, k["nilai"])
         if ok and v.strip():
             self.rekam()
             k["nilai"] = v.strip()
             self.update()
+
+    def ubah_transistor(self, k):
+        d = QDialog(self)
+        d.setWindowTitle(f"Data {k['nama']} ({k['jenis']})")
+        tata = QFormLayout(d)
+        tipe = QComboBox()
+        tipe.setEditable(True)  # boleh mengetik tipe lain
+        tipe.addItems(PRESET[k["jenis"]])
+        tipe.setCurrentText(k["nilai"])
+        tata.addRow("Tipe", tipe)
+        isian = {}
+        for kunci, label in DATA_TR:
+            isian[kunci] = QLineEdit(k["data"][kunci])
+            tata.addRow(label, isian[kunci])
+
+        def pakai_preset(i):
+            for kunci, x in data_awal(k["jenis"], tipe.itemText(i)).items():
+                isian[kunci].setText(x)
+        tipe.activated.connect(lambda i: tipe.itemText(i) in PRESET[k["jenis"]] and pakai_preset(i))
+        tombol = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        tombol.accepted.connect(d.accept)
+        tombol.rejected.connect(d.reject)
+        tata.addRow(tombol)
+        while d.exec() == QDialog.Accepted:
+            data = {kunci: e.text().strip().replace(",", ".") for kunci, e in isian.items()}
+            try:
+                if any(angka(x) <= 0 for x in data.values()):
+                    raise ValueError("Semua data harus lebih dari nol.")
+            except ValueError as err:
+                QMessageBox.warning(self, "Data tidak valid", str(err))
+                continue
+            self.rekam()
+            k["nilai"], k["data"] = tipe.currentText().strip(), data
+            self.update()
+            break
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
@@ -592,6 +671,20 @@ class Kanvas(QWidget):
         elif j == "D":
             q.drawPolygon(QPolygon([QPoint(-10, -10), QPoint(-10, 10), QPoint(10, 0)]))
             L(10, -10, 10, 10)
+        elif j == "ZENER":
+            L(-40, 0, -10, 0); L(10, 0, 40, 0)
+            q.drawPolygon(QPolygon([QPoint(-10, -10), QPoint(-10, 10), QPoint(10, 0)]))
+            L(10, -10, 10, 10); L(10, -10, 15, -14); L(10, 10, 5, 14)
+        elif j in ("NPN", "PNP"):
+            q.drawEllipse(-18, -24, 48, 48)
+            L(-40, 0, -6, 0); L(-6, -14, -6, 14)
+            for y in (-1, 1):
+                L(-6, 7 * y, 20, 20 * y); L(20, 20 * y, 20, 40 * y)
+            # panah di kaki emitor: keluar (NPN) atau masuk (PNP)
+            panah = [(16, 18), (6, 18), (11, 9)] if j == "NPN" else [(-2, -9), (8, -9), (3, -18)]
+            q.setBrush(warna)
+            q.drawPolygon(QPolygon([QPoint(x, y) for x, y in panah]))
+            q.setBrush(Qt.NoBrush)
         elif j in ("VDC", "VAC"):
             q.drawEllipse(-20, -20, 40, 40)
             L(-14, 0, -6, 0); L(-10, -4, -10, 4); L(10, -4, 10, 4)
@@ -622,8 +715,8 @@ class Kanvas(QWidget):
             q.drawText(kotak, Qt.AlignCenter, teks)
             q.setBrush(Qt.NoBrush)
         if j != "GND":
-            tegak = k["rot"] % 2 and j != "PROBE"
-            kotak = QRect(k["x"] + 24, k["y"] - 18, 90, 36) if tegak else \
+            tegak = j in PRESET or (k["rot"] % 2 and j != "PROBE")
+            kotak = QRect(k["x"] + (34 if j in PRESET else 24), k["y"] - 18, 90, 36) if tegak else \
                     QRect(k["x"] - 45, k["y"] - 56, 90, 30)
             q.setPen(warna)
             q.drawText(kotak, Qt.AlignLeft if tegak else Qt.AlignCenter,
@@ -649,8 +742,22 @@ class Jendela(QMainWindow):
             a.setShortcut(QKeySequence(TOMBOL[kode]))
             a.setToolTip(f"{label} ({TOMBOL[kode]})")
             grup.addAction(a)
-            alat.addAction(a)
+            self.addAction(a)  # shortcut tetap aktif walau daftar tertutup
             self.aksi[kode] = a
+        alat.addAction(self.aksi["PILIH"])
+        alat.addAction(self.aksi["KABEL"])
+        daftar_menu = QMenu(self)
+        for i, kelompok in enumerate((("R", "C", "ELCO", "L"), ("D", "ZENER", "NPN", "PNP", "OP"),
+                                      ("VDC", "VAC", "GND", "PROBE"))):
+            if i:
+                daftar_menu.addSeparator()
+            for kode in kelompok:
+                daftar_menu.addAction(self.aksi[kode])
+        tombol_komponen = QToolButton()
+        tombol_komponen.setText("Komponen ▾")
+        tombol_komponen.setMenu(daftar_menu)
+        tombol_komponen.setPopupMode(QToolButton.InstantPopup)
+        alat.addWidget(tombol_komponen)
         self.addToolBarBreak()
         bar = self.addToolBar("Simulasi")
         self.isian = []
