@@ -193,6 +193,7 @@ def buat_netlist(komp, kabel):
             vf = LED[k["nilai"]][0]
             baris.append(f"Vm{n} {s[0]} led_{n} 0")
             baris.append(f"{n} led_{n} {s[1]} M_{n}")
+            baris.append(f"Rb{n} led_{n} {s[1]} 1meg")
             baris.append(f".model M_{n} D(IS={0.01 * np.exp(-(vf - 0.05) / 0.0517)} N=2 RS=5)")
         elif j in FIELD:  # JFET dan MOSFET
             sumber = data_awal(j, k["nilai"]) if k["nilai"] in PRESET[j] else k["data"]
@@ -244,6 +245,13 @@ def simulasi(komp, kabel, stop, f1, f2, pakai_ac=True, pakai_tran=True, pakai_dc
     if pakai_tran:
         t = angka(stop)
         perintah += [f"tran {t/1000} {t} 0 {t/1000}", f"wrdata tran.txt {vek}"]
+    frek = [angka(k["nilai"].split()[1]) for k in komp if k["jenis"] == "VAC"]
+    led_ac = bool(leds and frek)
+    if led_ac:  # 5 periode sinyal terlambat
+        akhir = 5 / min(frek)
+        langkah = max(1 / max(frek) / 200, akhir / 50000)
+        perintah += [f"tran {langkah} {akhir} 0 {langkah}",
+                     "wrdata led.txt " + " ".join(f"i(vm{n})" for n in leds)]
     perintah = "\n".join(perintah)
     teks = f"""asg-sim
 {isi}
@@ -262,6 +270,7 @@ set wr_singlescale
         try:
             ac = np.loadtxt(Path(d, "ac.txt"), ndmin=2) if pakai_ac else None
             tr = np.loadtxt(Path(d, "tran.txt"), ndmin=2) if pakai_tran else None
+            arus_ac = np.loadtxt(Path(d, "led.txt"), ndmin=2) if led_ac else None
         except OSError:
             raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
         ukur = {}
@@ -271,6 +280,12 @@ set wr_singlescale
                 ukur.update({n: float(arus[n.lower()]) for n in leds})
             except (KeyError, ValueError):
                 raise RuntimeError("Simulasi gagal:\n" + (h.stdout + h.stderr)[-1500:])
+        if led_ac:  # mata melihat rata-rata; buang periode pertama
+            t, i = arus_ac[:, 0], arus_ac[:, 1:]
+            pakai = t >= t[-1] / 5
+            t, i = t[pakai], i[pakai]
+            luas = ((i[1:] + i[:-1]) / 2 * np.diff(t)[:, None]).sum(axis=0)
+            ukur.update(zip(leds, (luas / (t[-1] - t[0])).tolist()))
         if pakai_dc:
             hasil = dict(re.findall(r"^v\((\w+)\) = (\S+)", h.stdout, re.M))
             try:
@@ -506,6 +521,7 @@ class Kanvas(QWidget):
         self.undo_, self.redo_, self.papan = [], [], None
         self.geser = False
         self.ukur = {}  # hasil volt meter: nama probe -> volt
+        self.zoom = 1.0
         self.setMinimumSize(1600, 1000)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -650,7 +666,32 @@ class Kanvas(QWidget):
         return next((w for w in self.kabel if pada_kabel(p, *w)), None)
 
     def posisi(self, e):
-        return tuple(round(v / G) * G for v in (e.position().x(), e.position().y()))
+        return tuple(round(v / self.zoom / G) * G for v in (e.position().x(), e.position().y()))
+
+    def atur_zoom(self, zoom, pusat=None):
+        """Titik di bawah 'pusat' (default: tengah layar) tetap di tempatnya."""
+        zoom = min(max(zoom, 0.4), 3.0)
+        lihat = self.parentWidget()
+        area = lihat.parentWidget()
+        if pusat is None:
+            pusat = self.mapFrom(lihat, lihat.rect().center())
+        layar = self.mapTo(lihat, pusat.toPoint() if hasattr(pusat, "toPoint") else pusat)
+        x, y = pusat.x() / self.zoom * zoom, pusat.y() / self.zoom * zoom
+        self.zoom = zoom
+        self.setMinimumSize(round(1600 * zoom), round(1000 * zoom))
+        self.resize(self.minimumSize().expandedTo(lihat.size()))
+        area.horizontalScrollBar().setValue(round(x - layar.x()))
+        area.verticalScrollBar().setValue(round(y - layar.y()))
+        self.update()
+        self.window().statusBar().showMessage(f"Zoom {zoom:.0%}", 3000)
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.ControlModifier and e.angleDelta().y():
+            faktor = 1.2 if e.angleDelta().y() > 0 else 1 / 1.2
+            self.atur_zoom(self.zoom * faktor, e.position())
+            e.accept()
+        else:
+            e.ignore()  # scroll biasa
 
     def mousePressEvent(self, e):
         p = self.posisi(e)
@@ -837,9 +878,10 @@ class Kanvas(QWidget):
         q = QPainter(self)
         q.setRenderHint(QPainter.Antialiasing)
         q.fillRect(self.rect(), QColor("white"))
+        q.scale(self.zoom, self.zoom)
         q.setPen(QColor("#bbb"))
-        for x in range(0, self.width(), G):
-            for y in range(0, self.height(), G):
+        for x in range(0, int(self.width() / self.zoom) + 1, G):
+            for y in range(0, int(self.height() / self.zoom) + 1, G):
                 q.drawPoint(x, y)
         for w in self.kabel:
             q.setPen(QPen(QColor("red" if self.dipilih(w) else "#070"), 2))
@@ -1044,6 +1086,16 @@ class Jendela(QMainWindow):
                 a.triggered.connect(lambda _, f=fungsi: f())
                 m.addAction(a)
                 aksi_menu[label] = a
+        edit = next(a.menu() for a in self.menuBar().actions() if a.text() == "&Edit")
+        edit.addSeparator()
+        for label, tombol, fungsi in (
+                ("Zoom in", ["Ctrl++", "Ctrl+="], lambda: k.atur_zoom(k.zoom * 1.2)),
+                ("Zoom out", ["Ctrl+-"], lambda: k.atur_zoom(k.zoom / 1.2)),
+                ("Zoom 100%", ["Ctrl+0"], lambda: k.atur_zoom(1.0))):
+            a = QAction(label, self)
+            a.setShortcuts([QKeySequence(t) for t in tombol])
+            a.triggered.connect(lambda _, f=fungsi: f())
+            edit.addAction(a)
         self.menuBar().addAction("&Tentang", self.tentang)
         # lanjutan toolbar (satu baris): Undo, Redo, pengaturan, Simulasi
         alat.addSeparator()
@@ -1060,7 +1112,7 @@ class Jendela(QMainWindow):
         alat.addSeparator()
         alat.addAction(aksi_menu["▶ Simulasi"])
         self.statusBar().showMessage(
-            "Shift+klik / tarik kotak: pilih banyak | Spasi: putar | Del: hapus | 2x klik: ubah nilai | Esc: kembali ke Pilih | F5: simulasi")
+            "Shift+klik / tarik kotak: pilih banyak | Spasi: putar | Del: hapus | 2x klik: ubah nilai | Esc: kembali ke Pilih | F5: simulasi | Ctrl+scroll: zoom")
         self.tersimpan = k.keadaan()
         esc = QAction(self)
         esc.setShortcut(QKeySequence("Esc"))
